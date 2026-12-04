@@ -34,8 +34,37 @@ func readSessions() throws -> [Session] {
     return try decoder.decode([Session].self, from: data)
 }
 
-func formatTokens(_ value: Int?) -> String {
-    value?.formatted() ?? "—"
+enum TokenUnit: String, CaseIterable {
+    case full, automatic
+    case thousands = "K", millions = "M", billions = "B"
+
+    func format(_ value: Int?) -> String {
+        guard let value else { return "—" }
+        let magnitude = value.magnitude
+        switch self {
+        case .full:
+            return value.formatted()
+        case .automatic:
+            if magnitude >= 1_000_000_000 { return Self.billions.format(value) }
+            if magnitude >= 1_000_000 { return Self.millions.format(value) }
+            if magnitude >= 1_000 { return Self.thousands.format(value) }
+            return Self.full.format(value)
+        case .thousands, .millions, .billions:
+            let digits = self == .thousands ? 3 : self == .millions ? 6 : 9
+            let scaled = Double(value) / pow(10, Double(digits))
+            let precision = abs(scaled) < 0.01 ? digits : 2
+            return scaled.formatted(.number.precision(.fractionLength(0...precision))) + rawValue
+        }
+    }
+}
+
+enum MonitorLanguage: String, CaseIterable {
+    case traditionalChinese = "zh-Hant", english = "en"
+
+    var title: String { self == .english ? "English" : "繁體中文" }
+    func text(_ chinese: String, _ english: String) -> String {
+        self == .english ? english : chinese
+    }
 }
 
 func hitRate(_ cached: Int?, _ input: Int?) -> String {
@@ -47,8 +76,24 @@ final class Monitor: NSObject, NSApplicationDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let popover = NSPopover()
     private let picker = NSPopUpButton()
-    private let hint = NSTextField(labelWithString: "正在讀取本機 Codex 紀錄…")
+    private let languagePicker = NSPopUpButton()
+    private let unitPicker = NSPopUpButton()
+    private let languageLabel = NSTextField(labelWithString: "")
+    private let unitLabel = NSTextField(labelWithString: "")
+    private let hint = NSTextField(labelWithString: "")
+    private let quit = NSButton()
+    private var labels: [NSTextField] = []
     private var values: [NSTextField] = []
+    private var language = MonitorLanguage(rawValue: UserDefaults.standard.string(forKey: "MonitorLanguage") ?? "") ?? .traditionalChinese
+    private var unit = TokenUnit(rawValue: UserDefaults.standard.string(forKey: "MonitorTokenUnit") ?? "") ?? .full
+    private enum LoadState { case loading, loaded, failed }
+    private var loadState: LoadState = .loading
+    private let metricTitles = [
+        ("上下文用量", "Context usage"), ("最近一次請求", "Latest request"),
+        ("最近一次快取命中率", "Latest cache hit rate"), ("會話累計輸入", "Session input"),
+        ("會話累計輸出", "Session output"), ("會話累計快取", "Session cached input"),
+        ("會話累計命中率", "Session cache hit rate"), ("會話累計 token", "Session total tokens"),
+    ]
     private var sessions: [Session] = []
     private var selectedID: String?
     private var refreshing = false
@@ -62,7 +107,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         button.action = #selector(toggle)
 
         let controller = NSViewController()
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 350, height: 365))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 415))
         controller.view = view
         popover.contentViewController = controller
         popover.contentSize = view.frame.size
@@ -85,30 +130,39 @@ final class Monitor: NSObject, NSApplicationDelegate {
         stack.addArrangedSubview(heading)
         picker.target = self
         picker.action = #selector(selectSession)
-        picker.setAccessibilityLabel("選擇 Codex 對話")
-        picker.addItem(withTitle: "最近更新的對話")
+        picker.addItem(withTitle: latestTitle)
         stack.addArrangedSubview(picker)
         picker.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        for title in ["上下文用量", "最近一次請求", "最近一次快取命中率",
-                      "會話累計輸入", "會話累計輸出", "會話累計快取",
-                      "會話累計命中率", "會話累計 token"] {
+        languagePicker.addItems(withTitles: MonitorLanguage.allCases.map(\.title))
+        languagePicker.selectItem(at: MonitorLanguage.allCases.firstIndex(of: language) ?? 0)
+        languagePicker.target = self
+        languagePicker.action = #selector(changeLanguage)
+        unitPicker.target = self
+        unitPicker.action = #selector(changeUnit)
+        stack.addArrangedSubview(NSStackView(views: [languageLabel, languagePicker, unitLabel, unitPicker]))
+
+        for _ in metricTitles {
+            let label = NSTextField(labelWithString: "")
             let metric = NSTextField(labelWithString: "—")
             metric.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
             metric.setContentHuggingPriority(.required, for: .horizontal)
-            let row = NSStackView(views: [NSTextField(labelWithString: title), NSView(), metric])
+            let row = NSStackView(views: [label, NSView(), metric])
             row.alignment = .centerY
             stack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             values.append(metric)
+            labels.append(label)
         }
 
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
         stack.addArrangedSubview(hint)
-        let quit = NSButton(title: "退出 Monitor", target: self, action: #selector(quitMonitor))
+        quit.target = self
+        quit.action = #selector(quitMonitor)
         quit.bezelStyle = .rounded
         stack.addArrangedSubview(quit)
+        applyLanguage()
         updateTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: true) { [weak self] _ in
             if self?.popover.isShown == true { self?.refresh() }
         }
@@ -129,6 +183,38 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     @objc private func quitMonitor() { NSApp.terminate(nil) }
 
+    private var latestTitle: String { language.text("最近更新的對話", "Most recently updated conversation") }
+
+    @objc private func changeLanguage() {
+        guard MonitorLanguage.allCases.indices.contains(languagePicker.indexOfSelectedItem) else { return }
+        language = MonitorLanguage.allCases[languagePicker.indexOfSelectedItem]
+        UserDefaults.standard.set(language.rawValue, forKey: "MonitorLanguage")
+        applyLanguage()
+    }
+
+    @objc private func changeUnit() {
+        guard TokenUnit.allCases.indices.contains(unitPicker.indexOfSelectedItem) else { return }
+        unit = TokenUnit.allCases[unitPicker.indexOfSelectedItem]
+        UserDefaults.standard.set(unit.rawValue, forKey: "MonitorTokenUnit")
+        render()
+    }
+
+    private func applyLanguage() {
+        languageLabel.stringValue = language.text("語言", "Language")
+        languagePicker.setAccessibilityLabel(languageLabel.stringValue)
+        unitLabel.stringValue = language.text("Token 單位", "Token units")
+        unitPicker.setAccessibilityLabel(unitLabel.stringValue)
+        unitPicker.removeAllItems()
+        unitPicker.addItems(withTitles: [language.text("完整數值", "Full numbers"),
+                                         language.text("自動縮寫", "Automatic"), "K", "M", "B"])
+        unitPicker.selectItem(at: TokenUnit.allCases.firstIndex(of: unit) ?? 0)
+        picker.setAccessibilityLabel(language.text("選擇 Codex 對話", "Select a Codex conversation"))
+        picker.item(at: 0)?.title = latestTitle
+        quit.title = language.text("退出 Monitor", "Quit Monitor")
+        for (label, title) in zip(labels, metricTitles) { label.stringValue = language.text(title.0, title.1) }
+        render()
+    }
+
     private func refresh() {
         guard !refreshing else { return }
         refreshing = true
@@ -139,9 +225,10 @@ final class Monitor: NSObject, NSApplicationDelegate {
                 self.refreshing = false
                 switch snapshot {
                 case .success(let sessions):
+                    self.loadState = .loaded
                     self.sessions = sessions
                     self.picker.removeAllItems()
-                    self.picker.addItem(withTitle: "最近更新的對話")
+                    self.picker.addItem(withTitle: self.latestTitle)
                     for session in sessions {
                         let title = self.picker.item(withTitle: session.title) == nil
                             ? session.title : "\(session.title) · \(session.id.suffix(8))"
@@ -155,7 +242,8 @@ final class Monitor: NSObject, NSApplicationDelegate {
                     }
                     self.render()
                 case .failure:
-                    self.hint.stringValue = "暫時無法讀取本機 Codex 紀錄"
+                    self.loadState = .failed
+                    self.render()
                 }
             }
         }
@@ -163,6 +251,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     private func render() {
         let session = sessions.first(where: { $0.id == selectedID }) ?? sessions.first
+        let formatTokens = unit.format
         let context = session?.latestContextPercent.map {
             "\(formatTokens(session?.latestContextTokens)) / \(formatTokens(session?.contextWindow)) · " +
                 String(format: "%.1f%%", $0)
@@ -176,7 +265,13 @@ final class Monitor: NSObject, NSApplicationDelegate {
             formatTokens(session?.sessionTotalTokens),
         ]
         for (field, text) in zip(values, lines) { field.stringValue = text }
-        hint.stringValue = session.map { "目前查看：\($0.title)" } ?? "沒有可用的本機 token 紀錄"
+        switch loadState {
+        case .loading: hint.stringValue = language.text("正在讀取本機 Codex 紀錄…", "Reading local Codex records…")
+        case .failed: hint.stringValue = language.text("暫時無法讀取本機 Codex 紀錄", "Could not read local Codex records")
+        case .loaded:
+            hint.stringValue = session.map { language.text("目前查看：\($0.title)", "Viewing: \($0.title)") }
+                ?? language.text("沒有可用的本機 token 紀錄", "No local token records")
+        }
         hint.lineBreakMode = .byTruncatingTail
     }
 }
@@ -215,6 +310,12 @@ if CommandLine.arguments.dropFirst().first == "--watch-chatgpt", CommandLine.arg
         precondition(hitRate(100736, 101454) == "99.3%")
         precondition(hitRate(0, 1) == "0.0%" && hitRate(nil, 1) == "—" && hitRate(0, 0) == "—")
         precondition(sessions.contains { $0.sessionTotalTokens != nil })
+        precondition(TokenUnit.automatic.format(1_250_000) == 1.25.formatted() + "M")
+        precondition(TokenUnit.automatic.format(1_250) == 1.25.formatted() + "K")
+        precondition(TokenUnit.automatic.format(1_250_000_000) == 1.25.formatted() + "B")
+        precondition(TokenUnit.billions.format(1) != "0B" && TokenUnit.millions.format(nil) == "—")
+        precondition(TokenUnit.full.format(1_250) == 1_250.formatted())
+        precondition(MonitorLanguage.english.text("完整數值", "Full numbers") == "Full numbers")
         print("Read \(sessions.count) Codex sessions.")
     } catch {
         print("Cannot load local session data: \(error)")

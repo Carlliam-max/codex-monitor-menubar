@@ -17,6 +17,10 @@ open "dist/Codex Monitor.app"
 
 Click the chart icon in the menu bar and select a conversation. Use **Quit Monitor** in the popover to exit.
 
+- **Language:** Choose **English** or **繁體中文** in the panel. Conversation titles come from your local records.
+- **Token units:** Choose **Full numbers**, **Automatic**, **K**, **M**, or **B**. Automatic picks a unit for each value, so `1,250,000` appears as `1.25M`. Percentages keep their percentage format. Your language and unit choices are saved for the next launch.
+- **Conversation:** **Most recently updated conversation** follows recent local activity. Selecting a named conversation keeps the panel on that conversation while its figures update.
+
 ## Start with ChatGPT
 
 The app also includes an optional watcher for the ChatGPT desktop app at `/Applications/ChatGPT.app`. To try it, run the following from the repository directory after building:
