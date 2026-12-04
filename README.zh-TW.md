@@ -1,0 +1,33 @@
+# Codex Monitor macOS 選單列版
+
+[English](README.md) · 繁體中文
+
+在 Mac 選單列查看本機 Codex 對話的 token 用量。點開圖表圖示、選擇對話，就能看到上下文用量、會話累計輸入與輸出，以及最近一次請求和整個會話的快取命中率。
+
+工具直接讀取本機的 Codex 會話索引與 JSONL 記錄，資料留在 Mac 上。一般 ChatGPT 對話與雲端 Work 的用量不在支援範圍內。
+
+## 建置與開啟
+
+需要 macOS 14 或更新版本、Xcode Command Line Tools、Python 3.9 或更新版本，以及至少一個已寫入用量的本機 Codex 對話。曾在 macOS 上搭配 ChatGPT 桌面版 build 30866 測試。
+
+```bash
+/bin/bash build.sh
+open "dist/Codex Monitor.app"
+```
+
+點選 Mac 選單列的圖表圖示，從下拉選單選擇對話。點「退出 Monitor」即可停止工具。
+
+## 隨 ChatGPT 啟動
+
+可選用啟動監聽程式，偵測 `/Applications/ChatGPT.app` 開啟後啟動 Monitor。建置完成後，可在專案根目錄試跑：
+
+```bash
+app="$(pwd)/dist/Codex Monitor.app"
+"$app/Contents/MacOS/CodexMonitor" --watch-chatgpt "$app"
+```
+
+手動退出 Monitor 後，監聽程式會等到下一次開啟 ChatGPT 再啟動它。若要常駐，可把上面的命令與參數登記為使用者的 LaunchAgent。ChatGPT 可以照常從原本的圖示開啟，監聽程式無需重開它。
+
+## 作者與授權
+
+本專案沿用 Kevin Ke 的 [Codex Monitor](https://github.com/KevinKE93/Codex-Monitor) 日誌解析器，`context_token_inspector.py` 與[上游提交 `56b2ea3`](https://github.com/KevinKE93/Codex-Monitor/blob/56b2ea3602cf8395bdc9d0513a8088f8e38d657e/scripts/context_token_inspector.py) 相同。這個版本新增 Swift 選單列介面、快取命中率顯示，以及可選的 ChatGPT 啟動監聽。原作者的著作權聲明及 MIT 授權條款見 [LICENSE](LICENSE)。
