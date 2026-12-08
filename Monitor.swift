@@ -3,6 +3,7 @@ import AppKit
 struct Session: Decodable {
     let id: String
     let title: String
+    let projectName: String?
     let latestContextTokens: Int?
     let latestContextPercent: Double?
     let contextWindow: Int?
@@ -13,6 +14,14 @@ struct Session: Decodable {
     let sessionCachedInputTokens: Int?
     let sessionOutputTokens: Int?
     let sessionTotalTokens: Int?
+
+    var displayTitle: String {
+        projectName.map { "\($0)-\(title)" } ?? title
+    }
+}
+
+func abbreviatedTitle(_ title: String) -> String {
+    title.count > 90 ? String(title.prefix(89)) + "…" : title
 }
 
 func readSessions() throws -> [Session] {
@@ -165,7 +174,8 @@ final class Monitor: NSObject, NSApplicationDelegate {
         stack.addArrangedSubview(heading)
         picker.target = self
         picker.action = #selector(selectSession)
-        picker.addItem(withTitle: latestTitle)
+        picker.cell?.lineBreakMode = .byTruncatingTail
+        addLatestItem()
         stack.addArrangedSubview(picker)
         picker.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
@@ -216,7 +226,17 @@ final class Monitor: NSObject, NSApplicationDelegate {
 
     @objc private func quitMonitor() { NSApp.terminate(nil) }
 
-    private var latestTitle: String { language.text("最近更新的對話", "Most recently updated conversation") }
+    private func latestTitle(abbreviate: Bool) -> String {
+        let label = language.text("最近更新的對話", "Most recently updated conversation")
+        guard let title = sessions.first?.displayTitle else { return label }
+        let name = abbreviate ? abbreviatedTitle(title) : title
+        return language.text("\(label)（\(name)）", "\(label) (\(name))")
+    }
+
+    private func addLatestItem() {
+        picker.addItem(withTitle: latestTitle(abbreviate: true))
+        picker.item(at: 0)?.toolTip = latestTitle(abbreviate: false)
+    }
 
     @objc private func changeLanguage() {
         guard LanguagePreference.allCases.indices.contains(languagePicker.indexOfSelectedItem) else { return }
@@ -254,7 +274,8 @@ final class Monitor: NSObject, NSApplicationDelegate {
                                          language.text("自動縮寫", "Automatic"), "K", "M", "B"])
         unitPicker.selectItem(at: TokenUnit.allCases.firstIndex(of: unit) ?? 0)
         picker.setAccessibilityLabel(language.text("選擇 Codex 對話", "Select a Codex conversation"))
-        picker.item(at: 0)?.title = latestTitle
+        picker.item(at: 0)?.title = latestTitle(abbreviate: true)
+        picker.item(at: 0)?.toolTip = latestTitle(abbreviate: false)
         quit.title = language.text("退出 Monitor", "Quit Monitor")
         for (label, title) in zip(labels, metricTitles) { label.stringValue = language.text(title.0, title.1) }
         render()
@@ -274,11 +295,15 @@ final class Monitor: NSObject, NSApplicationDelegate {
                     self.loadState = .loaded
                     self.sessions = sessions
                     self.picker.removeAllItems()
-                    self.picker.addItem(withTitle: self.latestTitle)
+                    self.addLatestItem()
+                    let groupedByTitle = Dictionary(grouping: sessions) { abbreviatedTitle($0.displayTitle) }
                     for session in sessions {
-                        let title = self.picker.item(withTitle: session.title) == nil
-                            ? session.title : "\(session.title) · \(session.id.suffix(8))"
+                        let shortTitle = abbreviatedTitle(session.displayTitle)
+                        let duplicated = (groupedByTitle[shortTitle]?.count ?? 0) > 1
+                            || self.picker.item(withTitle: shortTitle) != nil
+                        let title = duplicated ? "\(shortTitle) · \(session.id.suffix(8))" : shortTitle
                         self.picker.addItem(withTitle: title)
+                        self.picker.lastItem?.toolTip = session.displayTitle
                     }
                     if let index = sessions.firstIndex(where: { $0.id == self.selectedID }) {
                         self.picker.selectItem(at: index + 1)
@@ -315,9 +340,10 @@ final class Monitor: NSObject, NSApplicationDelegate {
         case .loading: hint.stringValue = language.text("正在讀取本機 Codex 紀錄…", "Reading local Codex records…")
         case .failed: hint.stringValue = language.text("暫時無法讀取本機 Codex 紀錄", "Could not read local Codex records")
         case .loaded:
-            hint.stringValue = session.map { language.text("目前查看：\($0.title)", "Viewing: \($0.title)") }
+            hint.stringValue = session.map { language.text("目前查看：\($0.displayTitle)", "Viewing: \($0.displayTitle)") }
                 ?? language.text("沒有可用的本機 token 紀錄", "No local token records")
         }
+        hint.toolTip = session?.displayTitle
         hint.lineBreakMode = .byTruncatingTail
     }
 }

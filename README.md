@@ -19,7 +19,7 @@ Click the chart icon in the menu bar and select a conversation. Use **Quit Monit
 
 - **Language:** Choose **Follow system**, **繁體中文**, or **English**. Follow system is the default for new users. It selects the first supported language in the macOS preference list and falls back to English. Existing manual choices are preserved. Conversation titles come from your local records.
 - **Token units:** Choose **Full numbers**, **Automatic**, **K**, **M**, or **B**. Automatic picks a unit for each value, so `1,250,000` appears as `1.25M`. Percentages keep their percentage format. Your language and unit choices are saved for the next launch.
-- **Conversation:** **Most recently updated conversation** follows recent local activity. Selecting a named conversation keeps the panel on that conversation while its figures update.
+- **Conversation:** **Most recently updated conversation** follows recent local activity and shows the conversation it is tracking in parentheses. When project information is available locally, conversations use their sidebar project label, for example `Study-「Review」`. Original title punctuation is preserved. Selecting a named conversation keeps the panel on it while its figures update.
 
 ## Start with ChatGPT
 
