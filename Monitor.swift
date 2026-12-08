@@ -58,12 +58,46 @@ enum TokenUnit: String, CaseIterable {
     }
 }
 
-enum MonitorLanguage: String, CaseIterable {
-    case traditionalChinese = "zh-Hant", english = "en"
+enum MonitorLanguage {
+    case traditionalChinese, english
 
-    var title: String { self == .english ? "English" : "繁體中文" }
     func text(_ chinese: String, _ english: String) -> String {
         self == .english ? english : chinese
+    }
+}
+
+enum LanguagePreference: String, CaseIterable {
+    case system, traditionalChinese = "zh-Hant", english = "en"
+
+    func title(in language: MonitorLanguage) -> String {
+        switch self {
+        case .system: return language.text("跟隨系統", "Follow system")
+        case .traditionalChinese: return "繁體中文"
+        case .english: return "English"
+        }
+    }
+
+    func resolve(preferredLanguages: [String] = Locale.preferredLanguages) -> MonitorLanguage {
+        switch self {
+        case .traditionalChinese: return .traditionalChinese
+        case .english: return .english
+        case .system:
+            for identifier in preferredLanguages {
+                let components = Locale.Components(identifier: identifier).languageComponents
+                switch components.languageCode?.identifier.lowercased() {
+                case "en": return .english
+                case "zh", "yue":
+                    if let script = components.script?.identifier {
+                        if script.lowercased() == "hant" { return .traditionalChinese }
+                    } else if let region = components.region?.identifier,
+                              ["TW", "HK", "MO"].contains(region.uppercased()) {
+                        return .traditionalChinese
+                    }
+                default: continue
+                }
+            }
+            return .english
+        }
     }
 }
 
@@ -84,7 +118,8 @@ final class Monitor: NSObject, NSApplicationDelegate {
     private let quit = NSButton()
     private var labels: [NSTextField] = []
     private var values: [NSTextField] = []
-    private var language = MonitorLanguage(rawValue: UserDefaults.standard.string(forKey: "MonitorLanguage") ?? "") ?? .traditionalChinese
+    private var languagePreference = LanguagePreference(rawValue: UserDefaults.standard.string(forKey: "MonitorLanguage") ?? "") ?? .system
+    private lazy var language = languagePreference.resolve()
     private var unit = TokenUnit(rawValue: UserDefaults.standard.string(forKey: "MonitorTokenUnit") ?? "") ?? .full
     private enum LoadState { case loading, loaded, failed }
     private var loadState: LoadState = .loading
@@ -107,7 +142,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         button.action = #selector(toggle)
 
         let controller = NSViewController()
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 415))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 410, height: 415))
         controller.view = view
         popover.contentViewController = controller
         popover.contentSize = view.frame.size
@@ -134,8 +169,6 @@ final class Monitor: NSObject, NSApplicationDelegate {
         stack.addArrangedSubview(picker)
         picker.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        languagePicker.addItems(withTitles: MonitorLanguage.allCases.map(\.title))
-        languagePicker.selectItem(at: MonitorLanguage.allCases.firstIndex(of: language) ?? 0)
         languagePicker.target = self
         languagePicker.action = #selector(changeLanguage)
         unitPicker.target = self
@@ -186,9 +219,18 @@ final class Monitor: NSObject, NSApplicationDelegate {
     private var latestTitle: String { language.text("最近更新的對話", "Most recently updated conversation") }
 
     @objc private func changeLanguage() {
-        guard MonitorLanguage.allCases.indices.contains(languagePicker.indexOfSelectedItem) else { return }
-        language = MonitorLanguage.allCases[languagePicker.indexOfSelectedItem]
-        UserDefaults.standard.set(language.rawValue, forKey: "MonitorLanguage")
+        guard LanguagePreference.allCases.indices.contains(languagePicker.indexOfSelectedItem) else { return }
+        languagePreference = LanguagePreference.allCases[languagePicker.indexOfSelectedItem]
+        UserDefaults.standard.set(languagePreference.rawValue, forKey: "MonitorLanguage")
+        language = languagePreference.resolve()
+        applyLanguage()
+    }
+
+    private func updateSystemLanguage() {
+        guard languagePreference == .system else { return }
+        let resolved = languagePreference.resolve()
+        guard resolved != language else { return }
+        language = resolved
         applyLanguage()
     }
 
@@ -202,6 +244,9 @@ final class Monitor: NSObject, NSApplicationDelegate {
     private func applyLanguage() {
         languageLabel.stringValue = language.text("語言", "Language")
         languagePicker.setAccessibilityLabel(languageLabel.stringValue)
+        languagePicker.removeAllItems()
+        languagePicker.addItems(withTitles: LanguagePreference.allCases.map { $0.title(in: language) })
+        languagePicker.selectItem(at: LanguagePreference.allCases.firstIndex(of: languagePreference) ?? 0)
         unitLabel.stringValue = language.text("Token 單位", "Token units")
         unitPicker.setAccessibilityLabel(unitLabel.stringValue)
         unitPicker.removeAllItems()
@@ -216,9 +261,10 @@ final class Monitor: NSObject, NSApplicationDelegate {
     }
 
     private func refresh() {
+        updateSystemLanguage()
         guard !refreshing else { return }
         refreshing = true
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             let snapshot = Result { try readSessions() }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -316,6 +362,14 @@ if CommandLine.arguments.dropFirst().first == "--watch-chatgpt", CommandLine.arg
         precondition(TokenUnit.billions.format(1) != "0B" && TokenUnit.millions.format(nil) == "—")
         precondition(TokenUnit.full.format(1_250) == 1_250.formatted())
         precondition(MonitorLanguage.english.text("完整數值", "Full numbers") == "Full numbers")
+        precondition(LanguagePreference.system.resolve(preferredLanguages: ["zh-Hant-HK", "en"]) == .traditionalChinese)
+        precondition(LanguagePreference.system.resolve(preferredLanguages: ["zh_TW"]) == .traditionalChinese)
+        precondition(LanguagePreference.system.resolve(preferredLanguages: ["ja-JP", "zh-HK", "en"]) == .traditionalChinese)
+        precondition(LanguagePreference.system.resolve(preferredLanguages: ["en-GB", "zh-Hant"]) == .english)
+        precondition(LanguagePreference.system.resolve(preferredLanguages: ["zh-Hans-HK", "ja-JP"]) == .english)
+        precondition(LanguagePreference.system.resolve(preferredLanguages: []) == .english)
+        precondition(LanguagePreference(rawValue: "zh-Hant")?.resolve(preferredLanguages: ["en"]) == .traditionalChinese)
+        precondition(LanguagePreference(rawValue: "en")?.resolve(preferredLanguages: ["zh-Hant"]) == .english)
         print("Read \(sessions.count) Codex sessions.")
     } catch {
         print("Cannot load local session data: \(error)")
