@@ -11,7 +11,7 @@ stage="$(mktemp -d "dist/.build.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Codex Monitor.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp snapshot.py context_token_inspector.py LICENSE "$app/Contents/Resources/"
+cp snapshot.py context_token_inspector.py read_compressed.cjs LICENSE "$app/Contents/Resources/"
 xcrun swiftc -swift-version 5 -O -target "$(uname -m)-apple-macosx14.0" \
   Monitor.swift -o "$app/Contents/MacOS/CodexMonitor"
 /usr/bin/python3 - "$app/Contents/Info.plist" <<'PY'

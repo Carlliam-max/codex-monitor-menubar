@@ -16,7 +16,7 @@ struct Session: Decodable {
     let sessionTotalTokens: Int?
 
     var displayTitle: String {
-        projectName.map { "\($0)-\(title)" } ?? title
+        projectName.map { "\($0) - \(title)" } ?? title
     }
 }
 
@@ -24,23 +24,43 @@ func abbreviatedTitle(_ title: String) -> String {
     title.count > 90 ? String(title.prefix(89)) + "…" : title
 }
 
-func readSessions() throws -> [Session] {
+let recentConversationLimit = 10
+
+func visibleConversations(_ sessions: [Session], expanded: Bool, selectedID: String?) -> [Session] {
+    guard !expanded else { return sessions }
+    let recent = Array(sessions.prefix(recentConversationLimit))
+    guard let selectedID,
+          let selected = sessions.dropFirst(recentConversationLimit).first(where: { $0.id == selectedID })
+    else { return recent }
+    return recent + [selected]
+}
+
+struct SessionSnapshot: Decodable {
+    let sessions: [Session]
+    let cache: String
+}
+
+func readSessions(cache: String = "{}") throws -> SessionSnapshot {
     guard let script = Bundle.main.url(forResource: "snapshot", withExtension: "py") else {
         throw CocoaError(.fileNoSuchFile)
     }
     let process = Process()
     let output = Pipe()
+    let input = Pipe()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-    process.arguments = ["-B", script.path]
+    process.arguments = ["-B", script.path, "--cache-stdin"]
+    process.standardInput = input
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
     try process.run()
+    input.fileHandleForWriting.write(Data(cache.utf8))
+    input.fileHandleForWriting.closeFile()
     let data = output.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase
-    return try decoder.decode([Session].self, from: data)
+    return try decoder.decode(SessionSnapshot.self, from: data)
 }
 
 enum TokenUnit: String, CaseIterable {
@@ -115,7 +135,7 @@ func hitRate(_ cached: Int?, _ input: Int?) -> String {
     return String(format: "%.1f%%", (Double(cached) * 1000 / Double(input)).rounded() / 10)
 }
 
-final class Monitor: NSObject, NSApplicationDelegate {
+final class Monitor: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let popover = NSPopover()
     private let picker = NSPopUpButton()
@@ -140,8 +160,13 @@ final class Monitor: NSObject, NSApplicationDelegate {
     ]
     private var sessions: [Session] = []
     private var selectedID: String?
+    private var expandedConversations = false
+    private var shownConversations: [Session] = []
     private var refreshing = false
+    private var compressedCache = "{}"
     private var updateTimer: Timer?
+    private var localClickMonitor: Any?
+    private var globalClickMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let button = item.button else { NSApp.terminate(nil); return }
@@ -156,6 +181,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
         popover.contentViewController = controller
         popover.contentSize = view.frame.size
         popover.behavior = .transient
+        popover.delegate = self
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -175,7 +201,6 @@ final class Monitor: NSObject, NSApplicationDelegate {
         picker.target = self
         picker.action = #selector(selectSession)
         picker.cell?.lineBreakMode = .byTruncatingTail
-        addLatestItem()
         stack.addArrangedSubview(picker)
         picker.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
@@ -214,13 +239,51 @@ final class Monitor: NSObject, NSApplicationDelegate {
     @objc private func toggle() {
         guard let button = item.button else { return }
         if popover.isShown { popover.performClose(nil); return }
+        expandedConversations = false
+        rebuildConversationPicker()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if popover.isShown { monitorOutsideClicks() }
         refresh()
+    }
+
+    private func monitorOutsideClicks() {
+        let mouseDown: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        // Popup menus can change focus without restoring transient dismissal.
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseDown) { [weak self] _ in
+            self?.popover.performClose(nil)
+        }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseDown) { [weak self] event in
+            if let self, let window = event.window,
+               window !== self.popover.contentViewController?.view.window,
+               window !== self.item.button?.window {
+                self.popover.performClose(nil)
+            }
+            return event
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
+        if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor) }
+        localClickMonitor = nil
+        globalClickMonitor = nil
     }
 
     @objc private func selectSession() {
         let index = picker.indexOfSelectedItem - 1
-        selectedID = sessions.indices.contains(index) ? sessions[index].id : nil
+        if sessions.count > recentConversationLimit && index == shownConversations.count {
+            expandedConversations.toggle()
+            rebuildConversationPicker()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.popover.isShown else { return }
+                self.picker.performClick(nil)
+            }
+            return
+        }
+        selectedID = shownConversations.indices.contains(index) ? shownConversations[index].id : nil
+        if !expandedConversations && shownConversations.count > recentConversationLimit {
+            rebuildConversationPicker()
+        }
         render()
     }
 
@@ -236,6 +299,34 @@ final class Monitor: NSObject, NSApplicationDelegate {
     private func addLatestItem() {
         picker.addItem(withTitle: latestTitle(abbreviate: true))
         picker.item(at: 0)?.toolTip = latestTitle(abbreviate: false)
+    }
+
+    private func rebuildConversationPicker() {
+        shownConversations = visibleConversations(sessions, expanded: expandedConversations, selectedID: selectedID)
+        picker.removeAllItems()
+        addLatestItem()
+        let toggleTitle = expandedConversations
+            ? language.text("▴ 收起較早的對話", "▴ Show fewer conversations")
+            : language.text("▾ 顯示全部（\(sessions.count)）", "▾ Show all (\(sessions.count))")
+        let groupedByTitle = Dictionary(grouping: sessions) { abbreviatedTitle($0.displayTitle) }
+        for session in shownConversations {
+            let shortTitle = abbreviatedTitle(session.displayTitle)
+            let duplicated = (groupedByTitle[shortTitle]?.count ?? 0) > 1
+                || shortTitle == toggleTitle
+                || picker.item(withTitle: shortTitle) != nil
+            let title = duplicated ? "\(shortTitle) · \(session.id.suffix(8))" : shortTitle
+            picker.addItem(withTitle: title)
+            picker.lastItem?.toolTip = session.displayTitle
+        }
+        if sessions.count > recentConversationLimit {
+            picker.addItem(withTitle: toggleTitle)
+        }
+        if let index = shownConversations.firstIndex(where: { $0.id == selectedID }) {
+            picker.selectItem(at: index + 1)
+        } else {
+            selectedID = nil
+            picker.selectItem(at: 0)
+        }
     }
 
     @objc private func changeLanguage() {
@@ -274,8 +365,7 @@ final class Monitor: NSObject, NSApplicationDelegate {
                                          language.text("自動縮寫", "Automatic"), "K", "M", "B"])
         unitPicker.selectItem(at: TokenUnit.allCases.firstIndex(of: unit) ?? 0)
         picker.setAccessibilityLabel(language.text("選擇 Codex 對話", "Select a Codex conversation"))
-        picker.item(at: 0)?.title = latestTitle(abbreviate: true)
-        picker.item(at: 0)?.toolTip = latestTitle(abbreviate: false)
+        rebuildConversationPicker()
         quit.title = language.text("退出 Monitor", "Quit Monitor")
         for (label, title) in zip(labels, metricTitles) { label.stringValue = language.text(title.0, title.1) }
         render()
@@ -285,32 +375,18 @@ final class Monitor: NSObject, NSApplicationDelegate {
         updateSystemLanguage()
         guard !refreshing else { return }
         refreshing = true
+        let cache = compressedCache
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let snapshot = Result { try readSessions() }
+            let snapshot = Result { try readSessions(cache: cache) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.refreshing = false
                 switch snapshot {
-                case .success(let sessions):
+                case .success(let snapshot):
+                    self.compressedCache = snapshot.cache
                     self.loadState = .loaded
-                    self.sessions = sessions
-                    self.picker.removeAllItems()
-                    self.addLatestItem()
-                    let groupedByTitle = Dictionary(grouping: sessions) { abbreviatedTitle($0.displayTitle) }
-                    for session in sessions {
-                        let shortTitle = abbreviatedTitle(session.displayTitle)
-                        let duplicated = (groupedByTitle[shortTitle]?.count ?? 0) > 1
-                            || self.picker.item(withTitle: shortTitle) != nil
-                        let title = duplicated ? "\(shortTitle) · \(session.id.suffix(8))" : shortTitle
-                        self.picker.addItem(withTitle: title)
-                        self.picker.lastItem?.toolTip = session.displayTitle
-                    }
-                    if let index = sessions.firstIndex(where: { $0.id == self.selectedID }) {
-                        self.picker.selectItem(at: index + 1)
-                    } else {
-                        self.selectedID = nil
-                        self.picker.selectItem(at: 0)
-                    }
+                    self.sessions = snapshot.sessions
+                    self.rebuildConversationPicker()
                     self.render()
                 case .failure:
                     self.loadState = .failed
@@ -377,7 +453,7 @@ if CommandLine.arguments.dropFirst().first == "--watch-chatgpt", CommandLine.arg
     watchChatGPT(monitorURL: URL(fileURLWithPath: CommandLine.arguments[2]))
 } else if CommandLine.arguments.dropFirst().first == "--check" {
     do {
-        let sessions = try readSessions()
+        let sessions = try readSessions().sessions
         guard !sessions.isEmpty else { exit(1) }
         precondition(hitRate(100736, 101454) == "99.3%")
         precondition(hitRate(0, 1) == "0.0%" && hitRate(nil, 1) == "—" && hitRate(0, 0) == "—")
@@ -396,6 +472,13 @@ if CommandLine.arguments.dropFirst().first == "--watch-chatgpt", CommandLine.arg
         precondition(LanguagePreference.system.resolve(preferredLanguages: []) == .english)
         precondition(LanguagePreference(rawValue: "zh-Hant")?.resolve(preferredLanguages: ["en"]) == .traditionalChinese)
         precondition(LanguagePreference(rawValue: "en")?.resolve(preferredLanguages: ["zh-Hant"]) == .english)
+        let preview = Array(sessions.prefix(recentConversationLimit))
+        precondition(visibleConversations(sessions, expanded: false, selectedID: nil).map(\.id) == preview.map(\.id))
+        precondition(visibleConversations(sessions, expanded: true, selectedID: nil).map(\.id) == sessions.map(\.id))
+        if sessions.count > recentConversationLimit, let older = sessions.last {
+            precondition(visibleConversations(sessions, expanded: false, selectedID: older.id).map(\.id) ==
+                         (preview + [older]).map(\.id))
+        }
         print("Read \(sessions.count) Codex sessions.")
     } catch {
         print("Cannot load local session data: \(error)")

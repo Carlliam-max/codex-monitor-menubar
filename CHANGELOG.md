@@ -2,6 +2,17 @@
 
 Times use Hong Kong time (UTC+08:00). / 時間以香港時間（UTC+08:00）記錄。
 
+## 2026-12-09 15:59:03
+
+- Read compressed `.jsonl.zst` usage records alongside plain JSONL records.
+- Start with 10 recent conversations and use **Show all** to expand the list. Add spaces around the dash between the project name and conversation title.
+- Prefer the desktop SQLite settings for project membership and use the legacy JSON settings for compatibility.
+- Dismiss the panel on an outside click after using the conversation, language, or token unit menus.
+- 支援讀取一般 JSONL 與壓縮的 `.jsonl.zst` 用量紀錄。
+- 預設顯示最近更新的 10 個對話，可按**顯示全部**展開。專案名稱和對話標題之間的連字號兩側各加一個空格。
+- 優先從桌面端的 SQLite 設定讀取專案歸屬，並相容舊版 JSON 設定。
+- 使用對話、語言或 Token 單位選單後，點擊面板外部即可收起面板。
+
 ## 2026-12-08 23:07:55
 
 - The latest-conversation option now shows which conversation it follows. Conversation labels use the sidebar project name when available and preserve the original title punctuation.
